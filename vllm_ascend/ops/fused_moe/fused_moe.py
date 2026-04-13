@@ -494,42 +494,30 @@ class AscendFusedMoE(FusedMoE):
 
         if self.dynamic_eplb:
             if self.pd_dynamic_eplb:
-                try:
-                    topk_ids = fused_experts_results.topk_ids
-                    assert self.token2req is not None, "self.token2req should not be None when pd_dynamic_eplb is enabled."
-                    if self.token2req is not None:
-                        expanded_req_ids = get_ep_group().all_gather(self.token2req)
-                        assert self.token2req.shape[0] != expanded_req_ids.shape[0], (
-                            f"Shape mismatch for dynamic EPLB load update: topk_ids {self.token2req.shape}, token2req {expanded_req_ids.shape}"
-                        )
-                        if expanded_req_ids.shape[0] != self.token2req.shape[0]:
-                            expanded_req_ids = expanded_req_ids.unsqueeze(1).expand(-1, self.top_k)
-                            updates = torch.ones_like(topk_ids, dtype=torch.float32)
-                            indices = (expanded_req_ids * self.global_num_experts + topk_ids).view(-1)
-                            self.moe_load_local.view(-1).index_put_(
-                                (indices,), 
-                                updates.view(-1), 
-                                accumulate=True
-                            )
-                            self.moe_load_local[0].zero_()  # avoid self-load affecting load balancing
-                except Exception as e:
-                    logger.error(f"Error updating moe load for dynamic EPLB: {e}")
-                    logger.error(f"topk_ids shape: {topk_ids.shape}, token2req shape: {self.token2req.shape if self.token2req is not None else None}")
-                    logger.error(f"expanded_req_ids shape: {expanded_req_ids.shape if 'expanded_req_ids' in locals() else None}, moe_load_local shape: {self.moe_load_local.shape}")
-                # pass
-            # else:
-            expert_tokens = fused_experts_results.expert_tokens
-            group_list_type = fused_experts_results.group_list_type
-            assert expert_tokens is not None and group_list_type is not None, (
-                "expert_tokens and group_list_type should not be None when dynamic_eplb is enabled."
-            )
-            local_load = (
-                expert_tokens
-                if group_list_type == 1
-                else torch.cat([expert_tokens[:1], expert_tokens[1:] - expert_tokens[:-1]])
-            )
-            # print(f"C LOG local_load{sum(local_load>0)}")
-            self.moe_load.add_(local_load)
+                topk_ids = fused_experts_results.topk_ids.reshape(get_ep_group().world_size, -1, self.top_k)[get_ep_group().rank]
+                if self.token2req is not None:
+                    expanded_req_ids = self.token2req
+                    expanded_req_ids = expanded_req_ids.unsqueeze(1).expand(-1, self.top_k)
+                    updates = torch.ones_like(topk_ids, dtype=torch.float32)
+                    indices = (expanded_req_ids * self.global_num_experts + topk_ids).view(-1)
+                    self.moe_load_local.view(-1).index_put_(
+                        (indices,), 
+                        updates.view(-1), 
+                        accumulate=True
+                    )
+                    self.moe_load_local[0].zero_()  # avoid self-load affecting load balancing
+            else:
+                expert_tokens = fused_experts_results.expert_tokens
+                group_list_type = fused_experts_results.group_list_type
+                assert expert_tokens is not None and group_list_type is not None, (
+                    "expert_tokens and group_list_type should not be None when dynamic_eplb is enabled."
+                )
+                local_load = (
+                    expert_tokens
+                    if group_list_type == 1
+                    else torch.cat([expert_tokens[:1], expert_tokens[1:] - expert_tokens[:-1]])
+                )
+                self.moe_load.add_(local_load)
         routed_out = forward_context.moe_comm_method.finalize(
             hidden_states=fused_experts_results.routed_out,
             reduce_results=self.reduce_results,

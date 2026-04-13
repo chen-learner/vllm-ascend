@@ -131,15 +131,14 @@ class EplbUpdator:
 
     def compute_and_set_moe_load(self):
         local_load, old_moe_load = self.adaptor.get_rank_expert_workload(self.eplb_config.pd_dynamic_eplb)
-        # local_load = self.adaptor.get_rank_expert_workload()
         if not self.eplb_config.pd_dynamic_eplb:
             moe_load_old = self.comm_group.all_gather(old_moe_load, dim=0).reshape(-1, self.world_size, *old_moe_load.shape[1:])
             moe_load = moe_load_old
         else:
-            # TODO del
-            moe_load_old = self.comm_group.all_gather(old_moe_load, dim=0).reshape(-1, self.world_size, *old_moe_load.shape[1:])
+            # moe_load_old = self.comm_group.all_gather(old_moe_load, dim=0).reshape(-1, self.world_size, *old_moe_load.shape[1:])
             self.comm_group.all_reduce(local_load)
             moe_load = local_load.reshape(local_load.shape[0], self.world_size, -1)
+            moe_load_old = moe_load
         self.shared_dict["moe_load"] = moe_load_old.cpu()
         logger.debug(f"[ModelRunner] Updated shared_dict['moe_load'] shape={moe_load_old.shape}")
 
