@@ -1239,7 +1239,8 @@ class NPUModelRunner(GPUModelRunner):
                     num_scheduled_tokens_np=num_scheduled_tokens_np,
                     cascade_attn_prefix_lens=cascade_attn_prefix_lens,
                 )
-
+                if get_ascend_config().eplb_config.pd_dynamic_eplb:
+                    self.eplb_adaptor.do_update_request_slot(scheduler_output, num_tokens_padded)
             (
                 input_ids,
                 inputs_embeds,

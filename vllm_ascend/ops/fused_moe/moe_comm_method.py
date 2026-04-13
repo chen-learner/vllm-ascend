@@ -72,6 +72,7 @@ class FusedExpertsResult:
     # For dynamic_eplb
     group_list_type: int = 1
     expert_tokens: torch.Tensor | None = None
+    topk_ids: torch.Tensor | None = None
 
 
 class MoECommMethod(ABC):
@@ -140,6 +141,7 @@ class MoECommMethod(ABC):
 
         before_dispatch_evt = torch.npu.current_stream().record_event()
         # Apply log2phy if needed
+        topk_ids_old = topk_ids
         if log2phy is not None:
             topk_ids = log2phy[topk_ids]
         # TODO(linfeng): Current massive parameter passing is quite severe; parameter differences introduced
@@ -214,6 +216,7 @@ class MoECommMethod(ABC):
             before_combine_evt=before_combine_evt,
             group_list_type=dispatch_results.group_list_type,
             expert_tokens=dispatch_results.group_list,
+            topk_ids=topk_ids_old,
         )
 
     @abstractmethod
@@ -391,4 +394,4 @@ class FusedMC2CommImpl(MoECommMethod):
             )
         else:
             raise ValueError(f"Wrong value of {envs_ascend.VLLM_ASCEND_ENABLE_FUSED_MC2=}")
-        return FusedExpertsResult(routed_out=out, expert_tokens=expert_tokens)
+        return FusedExpertsResult(routed_out=out, expert_tokens=expert_tokens, topk_ids=topk_ids)

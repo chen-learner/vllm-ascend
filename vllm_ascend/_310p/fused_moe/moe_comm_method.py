@@ -80,6 +80,7 @@ class AllGatherCommImpl310(AllGatherCommImpl):
             routed_out=combine_results.routed_out,
             group_list_type=dispatch_results.group_list_type,
             expert_tokens=dispatch_results.group_list,
+            topk_ids=topk_ids,
         )
 
     def _get_token_dispatcher(self):

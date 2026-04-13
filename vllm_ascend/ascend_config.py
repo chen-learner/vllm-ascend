@@ -378,6 +378,7 @@ class EplbConfig:
 
     _defaults = {
         "dynamic_eplb": False,
+        "pd_dynamic_eplb": False,
         "expert_map_path": None,
         "expert_heat_collection_interval": 400,
         "algorithm_execution_interval": 30,
@@ -429,8 +430,10 @@ class EplbConfig:
                 os.getenv("DYNAMIC_EPLB", "false").lower() in ("true", "1")
                 or os.getenv("EXPERT_MAP_RECORD", "false") == "true"
             ), "The environment variable DYNAMIC_EPLB or EXPERT_MAP_RECORD of the ePLB must be set to true."
-
+        if self.config["pd_dynamic_eplb"]:
+            assert self.config["dynamic_eplb"], "pd_dynamic_eplb can only be enabled when dynamic_eplb is enabled."
         logger.info(f"Dynamic EPLB is {self.config['dynamic_eplb']}")
+        logger.info(f"PD Dynamic EPLB is {self.config['pd_dynamic_eplb']}")
         logger.info(f"The number of redundant experts is {self.config['num_redundant_experts']}")
 
 

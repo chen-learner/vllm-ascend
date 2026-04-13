@@ -21,7 +21,10 @@ from typing import Any
 import torch
 import torch.distributed as dist
 from vllm.logger import logger
+import heapq
+import numpy as np
 
+from vllm_ascend.ascend_config import get_ascend_config
 import vllm_ascend.envs as envs_ascend
 from vllm_ascend.quantization.methods.base import QuantType
 
@@ -40,7 +43,10 @@ class VllmEplbAdaptor:
         self.num_local_experts = self.model.model.layers[-1].mlp.experts.local_num_experts
         self.expert_param_per_layer = dict()
         self.init_expert_param_per_layer()
-
+        if get_ascend_config().eplb_config.pd_dynamic_eplb:
+            self.token2req = np.zeros(1024*1024, dtype=np.int32)
+            # self.model.set_all_token2req(torch.tensor(self.token2req, ))
+            self.req_manager = RequestManager()
         num_buffer_tensor = self.num_local_experts
         self.buffer_tensor_list: list[list[Any]] = [[] for _ in range(num_buffer_tensor)]
         self.init_buffer_tensor(num_buffer_tensor)
@@ -92,9 +98,9 @@ class VllmEplbAdaptor:
                     )
                 self.expert_param_per_layer[layer_idx].append(per_expert_param)
 
-    def get_rank_expert_workload(self) -> torch.Tensor:
-        self.moe_load = self.model.get_all_moe_loads()
-        return self.moe_load
+    def get_rank_expert_workload(self, pd_eplb=False) -> torch.Tensor:
+        self.moe_load, moe_load_old = self.model.get_all_moe_loads(pd_eplb=pd_eplb)
+        return self.moe_load, moe_load_old
 
     def _export_tensor_to_file(self, expert_maps, expert_map_record_path: str):
         if self.rank_id == 0:
@@ -134,6 +140,13 @@ class VllmEplbAdaptor:
         if self.log2phy_map_per_layer[layer_id] is not None:
             self.log2phy_map_per_layer[layer_id].copy_(updated_log2phy_map)
 
+    def do_update_request_slot(self, scheduler_output, num_tokens_unpadded):
+        # if self.dynamic_eplb:
+        #     request_slot = 
+        # 填充数据
+        self.req_manager.update_and_copy(scheduler_output.num_scheduled_tokens, self.token2req)
+        self.model.set_all_token2req(torch.tensor(self.token2req[:num_tokens_unpadded], dtype=torch.int32))
+
     def get_global_expert_map(self):
         all_layer_global_expert_map = []
         for layer_id in range(self.num_moe_layers):
@@ -142,3 +155,49 @@ class VllmEplbAdaptor:
             self.expert_map_per_layer_cpu[self.num_dense_layers + layer_id] = map_cpu[self.rank_id]
 
         return torch.stack(all_layer_global_expert_map)
+
+
+
+class RequestManager:
+    def __init__(self):
+        self.m2 = {}  # req_id -> idx (从 1 开始)
+        self.free_idxs = []  # 最小堆，回收的索引
+        self.next_new_idx = 1  # 初始索引设为 1，0 留给 PAD
+
+    def update_and_copy(self, m1, target_tensor):
+        """
+        m1: {req_id: token_num}
+        target_tensor: 预先分配好的固定大小张量 [MAX_TOTAL_TOKENS]
+        """
+        # --- 1. 先删除：同步活跃请求并回收索引 ---
+        active_req_ids = set(m1.keys())
+        expired_req_ids = [rid for rid in self.m2 if rid not in active_req_ids]
+        
+        for rid in expired_req_ids:
+            idx = self.m2.pop(rid)
+            heapq.heappush(self.free_idxs, idx)
+
+        # --- 2. 再添加：分配新索引 (从 1 开始) ---
+        sum_tokens = 0
+        for rid in m1.keys():
+            if rid not in self.m2:
+                if self.free_idxs:
+                    allocated_idx = heapq.heappop(self.free_idxs)
+                else:
+                    allocated_idx = self.next_new_idx
+                    self.next_new_idx += 1
+                self.m2[rid] = allocated_idx
+            sum_tokens += m1[rid]
+
+        # --- 3. 原地拷贝：填充到固定大小张量中 ---
+        # 首先将 target_tensor 重置为 0 (PAD)
+        target_tensor.fill(0)
+        
+        current_ptr = 0
+        for rid, num in m1.items():
+            target_idx = self.m2[rid]
+            # 执行原地拷贝到传入的张量
+            target_tensor[current_ptr : current_ptr + num] = target_idx
+            current_ptr += num
+            
+        return target_tensor, self.m2

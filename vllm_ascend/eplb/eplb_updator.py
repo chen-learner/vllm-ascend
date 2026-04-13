@@ -39,7 +39,7 @@ class EplbUpdator:
     def set_adaptor(self, adaptor: VllmEplbAdaptor):
         self.adaptor = adaptor
         self.num_moe_layers = self.adaptor.num_moe_layers
-        local_load = self.adaptor.get_rank_expert_workload()
+        _, local_load = self.adaptor.get_rank_expert_workload()
         self.world_size = dist.get_world_size()
         self.device = local_load.device
         self.eplb_loader.num_layers = self.adaptor.num_dense_layers + self.adaptor.num_moe_layers
@@ -130,11 +130,18 @@ class EplbUpdator:
         self.update_iteration()
 
     def compute_and_set_moe_load(self):
-        local_load = self.adaptor.get_rank_expert_workload()
-        moe_load = self.comm_group.all_gather(local_load, dim=0).reshape(-1, self.world_size, *local_load.shape[1:])
-
-        self.shared_dict["moe_load"] = moe_load.cpu()
-        logger.debug(f"[ModelRunner] Updated shared_dict['moe_load'] shape={moe_load.shape}")
+        local_load, old_moe_load = self.adaptor.get_rank_expert_workload(self.eplb_config.pd_dynamic_eplb)
+        # local_load = self.adaptor.get_rank_expert_workload()
+        if not self.eplb_config.pd_dynamic_eplb:
+            moe_load_old = self.comm_group.all_gather(old_moe_load, dim=0).reshape(-1, self.world_size, *old_moe_load.shape[1:])
+            moe_load = moe_load_old
+        else:
+            # TODO del
+            moe_load_old = self.comm_group.all_gather(old_moe_load, dim=0).reshape(-1, self.world_size, *old_moe_load.shape[1:])
+            self.comm_group.all_reduce(local_load)
+            moe_load = local_load.reshape(local_load.shape[0], self.world_size, -1)
+        self.shared_dict["moe_load"] = moe_load_old.cpu()
+        logger.debug(f"[ModelRunner] Updated shared_dict['moe_load'] shape={moe_load_old.shape}")
 
         return moe_load
 
