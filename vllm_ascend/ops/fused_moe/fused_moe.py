@@ -495,7 +495,7 @@ class AscendFusedMoE(FusedMoE):
         if self.dynamic_eplb:
             if self.pd_dynamic_eplb:
                 topk_ids = fused_experts_results.topk_ids.reshape(get_ep_group().world_size, -1, self.top_k)[get_ep_group().rank]
-                if self.token2req is not None:
+                if self.token2req is not None and self.token2req.size(0) == topk_ids.size(0):
                     expanded_req_ids = self.token2req
                     expanded_req_ids = expanded_req_ids.unsqueeze(1).expand(-1, self.top_k)
                     updates = torch.ones_like(topk_ids, dtype=torch.float32)
@@ -505,7 +505,7 @@ class AscendFusedMoE(FusedMoE):
                         updates.view(-1), 
                         accumulate=True
                     )
-                    self.moe_load_local[0].zero_()  # avoid self-load affecting load balancing
+                    self.moe_load1.add_(self.moe_load_local)
             else:
                 expert_tokens = fused_experts_results.expert_tokens
                 group_list_type = fused_experts_results.group_list_type

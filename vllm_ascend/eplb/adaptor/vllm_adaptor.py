@@ -45,7 +45,6 @@ class VllmEplbAdaptor:
         self.init_expert_param_per_layer()
         if get_ascend_config().eplb_config.pd_dynamic_eplb:
             self.token2req = np.zeros(1024*1024, dtype=np.int32)
-            # self.model.set_all_token2req(torch.tensor(self.token2req, ))
             self.req_manager = RequestManager()
         num_buffer_tensor = self.num_local_experts
         self.buffer_tensor_list: list[list[Any]] = [[] for _ in range(num_buffer_tensor)]
@@ -141,9 +140,6 @@ class VllmEplbAdaptor:
             self.log2phy_map_per_layer[layer_id].copy_(updated_log2phy_map)
 
     def do_update_request_slot(self, scheduler_output, num_tokens_unpadded):
-        # if self.dynamic_eplb:
-        #     request_slot = 
-        # 填充数据
         self.req_manager.update_and_copy(scheduler_output.num_scheduled_tokens, self.token2req)
         self.model.set_all_token2req(torch.tensor(self.token2req[:num_tokens_unpadded], dtype=torch.int32))
 
